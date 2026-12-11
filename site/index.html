@@ -69,6 +69,7 @@
   .empty{padding:14px;color:var(--mute);font-size:13px}
   .leaflet-tooltip.tt{background:#121722;color:var(--txt);border:1px solid #2a344b;border-radius:8px;box-shadow:none;font:12.5px Inter,sans-serif;padding:6px 9px}
   .leaflet-tooltip.tt:before{display:none}
+  .leaflet-tile-pane{filter:brightness(.85)}
   .leaflet-control-attribution{background:rgba(11,14,20,.7)!important;color:#6f7a91!important}.leaflet-control-attribution a{color:#8e98ae!important}
   @media(max-width:900px){
     .body{flex-direction:column}aside{width:auto;height:45vh;border-left:0;border-top:1px solid #1e2636}
@@ -133,15 +134,17 @@ const $ = id => document.getElementById(id);
 
 const map = L.map("map",{zoomControl:false}).setView([35.2,135.5],5);
 L.control.zoom({position:"topright"}).addTo(map);
-L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png",
-  {attribution:"&copy; OpenStreetMap &copy; CARTO",subdomains:"abcd",maxZoom:12}).addTo(map);
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+  {attribution:"Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors",maxZoom:16}).addTo(map);
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+  {maxZoom:16,opacity:.7}).addTo(map);
 const routeL = L.layerGroup().addTo(map), selL = L.layerGroup().addTo(map), apL = L.layerGroup().addTo(map), planeL = L.layerGroup().addTo(map);
 const markers = {};
 
 // ---------- time (JST "HH:MM") ----------
 const jst = () => { const d=new Date(); return new Date(d.getTime()+(d.getTimezoneOffset()+540)*60000); };
 const toMin = t => { if(!t) return null; const [h,m]=t.split(":").map(Number); return h*60+m; };
-const nowMin = () => { const d=jst(); return d.getHours()*60+d.getMinutes()+d.getSeconds()/60; };
+const nowMin = () => { const d=jst(); return d.getHours()*60+d.getMinutes()+(d.getSeconds()+d.getMilliseconds()/1000)/60; };
 const has = (s,w) => (s||"").toLowerCase().includes(w);
 const ll = c => S.airports[c].slice(0,2);
 
@@ -199,14 +202,22 @@ function tick(){
   if(S.updated){ const age=(Date.now()-S.updated)/60000; $("live").classList.toggle("stale",age>20); }
 }
 
+// ---------- smooth animation: move every airborne plane each frame ----------
+const byId = {};
+function animate(){
+  for(const id in markers){ const f=byId[id]; if(f) markers[id].setLatLng(pos(f)); }
+  if(S.selDone){ const f=byId[S.selected]; if(f){ const p=pos(f);
+    S.selDone.setLatLngs([ll(f.from),p]); S.selLeft.setLatLngs([p,ll(f.to)]); } }
+  requestAnimationFrame(animate);
+}
 // ---------- selected flight ----------
 function drawSelected(){
-  selL.clearLayers(); const f=S.flights.find(x=>x.id===S.selected), box=$("detail");
+  selL.clearLayers(); S.selDone=S.selLeft=null; const f=S.flights.find(x=>x.id===S.selected), box=$("detail");
   if(!f){ box.classList.remove("show"); return; }
   const c=COLORS[f.op], A=ll(f.from), B=ll(f.to);
   if(f._ph==="air"){ const p=pos(f);
-    L.polyline([A,p],{color:c,weight:3,interactive:false}).addTo(selL);
-    L.polyline([p,B],{color:c,weight:2,dashArray:"5 6",opacity:.8,interactive:false}).addTo(selL);
+    S.selDone=L.polyline([A,p],{color:c,weight:3,interactive:false}).addTo(selL);
+    S.selLeft=L.polyline([p,B],{color:c,weight:2,dashArray:"5 6",opacity:.8,interactive:false}).addTo(selL);
   } else L.polyline([A,B],{color:c,weight:2,dashArray:"5 6",opacity:.8,interactive:false}).addTo(selL);
   const lab={air:["Airborne","b-air"],sch:["Scheduled","b-sch"],cxl:["Cancelled","b-cxl"],arr:["Landed","b-arr"]}[f._ph];
   let [t,cls]=lab; const dm=delayMin(f); if(isDelayed(f)&&(f._ph==="air"||f._ph==="sch")){ t=dm>0?`Delayed ${dm} min`:"Delayed"; cls="b-delay"; }
@@ -256,7 +267,7 @@ $("q").oninput=renderList;
 async function load(){
   try{
     const d=await fetch("data.json?t="+Date.now()).then(r=>r.json());
-    S.flights=d.flights.filter(f=>S.airports[f.from]&&S.airports[f.to]); S.updated=new Date(d.updated).getTime();
+    S.flights=d.flights.filter(f=>S.airports[f.from]&&S.airports[f.to]); for(const k in byId) delete byId[k]; S.flights.forEach(f=>byId[f.id]=f); S.updated=new Date(d.updated).getTime();
     $("upd").textContent="LIVE · updated "+new Date(d.updated).toLocaleTimeString("ja-JP",{timeZone:"Asia/Tokyo",hour:"2-digit",minute:"2-digit"})+" JST";
     drawStatic(); tick(); renderList();
   }catch(e){ $("upd").textContent="Data unavailable"; $("live").classList.add("stale"); console.error(e); }
@@ -264,7 +275,10 @@ async function load(){
 (async()=>{
   S.airports=await fetch("airports.json").then(r=>r.json());
   await load();
-  setInterval(tick,2000); setInterval(renderList,30000); setInterval(load,120000);
+  requestAnimationFrame(animate);       // positions: every frame (~60 fps)
+  setInterval(tick,5000);               // status, stats, add/remove planes
+  setInterval(renderList,30000);
+  setInterval(load,60000);              // re-read data.json every 60 s
 })();
 </script>
 </body>
